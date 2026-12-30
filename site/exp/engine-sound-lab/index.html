@@ -115,7 +115,7 @@ input[type=range]:disabled{opacity:.4}
 <div class="wrap">
   <header>
     <h1>Engine sound lab</h1>
-    <p class="lede">Every sound here is synthesized live from four numbers: rpm, air charge, throttle and turbo state. No samples. Start the engine, then hold <b>Space</b> or drag the pedal.</p>
+    <p class="lede">Car and aircraft engines, synthesized live from four numbers: rpm, air charge, throttle and turbo state. No samples. Start the engine, then hold <b>Space</b> or drag the pedal.</p>
   </header>
 
   <div class="bench">
@@ -135,12 +135,12 @@ input[type=range]:disabled{opacity:.4}
       </section>
 
       <div class="duo">
-        <section class="plot">
+        <section class="plot" id="mapPlot">
           <h2>Operating point</h2>
           <p>Where the engine sits in rpm × air charge. Throttle and load move you vertically; the dashed line is the most air the engine can take in at each rpm.</p>
           <canvas id="map"></canvas>
         </section>
-        <section class="plot">
+        <section class="plot" id="scopePlot">
           <h2>Output</h2>
           <p>Waveform (top) and spectrum, 20 Hz–10 kHz on a log scale (bottom). Watch the firing pulses stack into harmonics.</p>
           <canvas id="scope"></canvas>
@@ -151,7 +151,7 @@ input[type=range]:disabled{opacity:.4}
     <form class="controls" id="controls" onsubmit="return false">
       <fieldset>
         <legend>Engine</legend>
-        <div class="seg engines" id="engineSeg"></div>
+        <div id="engineSeg"></div>
       </fieldset>
 
       <fieldset>
@@ -171,7 +171,7 @@ input[type=range]:disabled{opacity:.4}
         </div>
       </fieldset>
 
-      <fieldset>
+      <fieldset id="turboSet">
         <legend>Turbo</legend>
         <label class="switch"><input type="checkbox" id="turbo"> Turbocharger</label>
         <div class="row"><label for="boost">Max boost</label><input type="range" id="boost" min="30" max="160" value="100"><output id="boostO">1.0 bar</output></div>
@@ -180,7 +180,7 @@ input[type=range]:disabled{opacity:.4}
         <p class="note">With the valve off, lifting under boost makes the compressor surge and flutter instead of venting.</p>
       </fieldset>
 
-      <fieldset>
+      <fieldset id="exhaustSet">
         <legend>Exhaust</legend>
         <div class="seg" role="radiogroup" aria-label="Muffler">
           <input type="radio" name="muf" id="mf0" value="0"><label for="mf0">Stock muffler</label>
@@ -226,6 +226,8 @@ input[type=range]:disabled{opacity:.4}
       <p>The same pulse train, band-passed around an intake resonance, plus pulse-gated airflow noise that opens up with the throttle. Small valvetrain clicks ride on each firing event. These dominate from the engine bay.</p>
       <h3>Turbo</h3>
       <p>Shaft speed spools toward a target set by exhaust flow, with lag set by turbo size. Whine is a tone tracking shaft speed; whoosh is filtered noise scaled by boost. The turbine also smooths exhaust pulses, so the exhaust gets darker. Lifting under boost fires a blow-off valve (a downward-swept noise burst) or, without one, compressor flutter.</p>
+      <h3>Propellers and jets</h3>
+      <p>Each blade that passes makes a pulse, sharper and louder as the tips speed up, with a wash of air noise that swells along with it. The blade rate comes from the propeller gearing, so it drifts against the firing note on the flat-6, radial and Merlin. The turbojet has no cylinders: it is a broad roar that opens up with rotor speed, over a compressor whine whose pitch follows the rotor. The turboprop adds a propeller on its own shaft, so the whine and the blade note move separately; its start runs through the starter, igniter ticks, light-off and a brief overshoot.</p>
       <h3>Overrun and limiter</h3>
       <p>Closing the throttle above idle cuts fuel, but the pistons keep pumping a full cylinder of air through the exhaust on every stroke, so you hear a hollow stream of puffs plus hiss past the closed throttle, while the engine body keeps whirring with rpm. For a moment afterwards some of them fire in the exhaust instead, as pops with a crackle tail. The rev limiter cuts spark on most cycles, giving the classic stutter.</p>
     </div>
@@ -254,15 +256,18 @@ class EngineDSP {
   // Optional per-engine voicing; these defaults leave the sound as it is.
   // lev: loudness grows with rpm^lev. coast: overrun pulse gain. intakeNoise/rasp/hiss: noise gains.
   // res: fixed exhaust resonances [Hz, Q, dB]. lp/lpx: low-pass Hz at 750 rpm, opening with rpm^lpx. hp/hpd: low cut Hz and depth.
-  static VOICE = {lev:0, coast:1, intakeNoise:1, rasp:1, hiss:1, res:[], lp:0, lpx:0, hp:0, hpd:0};
+  // attack: pulse rise time in ms. drive: exhaust saturation. trim: output level, for headroom. smooth: how far cylinders even out by 2200 rpm. snap/snapMs/snapVar: a crackle burst on each firing, its decay and how uneven it is. echo: pipe reflection.
+  static VOICE = {attack:1.6, drive:1, trim:1, smooth:0, snap:0, snapMs:2, snapVar:0.6, echo:0.5, lev:0, coast:1, intakeNoise:1, rasp:1, hiss:1, res:[], lp:0, lpx:0, hp:0, hpd:0};
   constructor(sr){
     this.sr=sr;
     this.t={rpm:0,charge:0.3,throttle:0,fuelCut:1,limiter:0,popWin:0,pops:1,turbo:0,shaft:0,boostN:0,wg:0,
             bovId:0,bovAmp:0,bovMode:1,mic:0,vol:0.6,pipe:2.1,muffler:1,on:0,starter:0,
-            mixEx:1,mixOv:1,mixIn:1,mixTu:1,mixMe:1,mixSt:1};
+            mixEx:1,mixOv:1,mixIn:1,mixTu:1,mixMe:1,mixSt:1,mixPr:1,propRpm:0};
+    this.propRpm=0; this.lit=0; this.jS=new Float32Array(8); this.jF=new Float32Array(8); this.jW=0; this.jRot=0; this.jB=EngineDSP.bq(); this.ign=0; this.ignT=0; this.igF=EngineDSP.bq(); EngineDSP.set(this.igF,1,5000,0.7,sr);
+    this.prPh=0; this.prW=0; this.prN=0; this.jPh=0; this.jR=[EngineDSP.bq(),EngineDSP.bq()]; this.jL=EngineDSP.bq(); this.jH=EngineDSP.bq();
     this.rpm=0; this.charge=0.3; this.thr=0; this.shaft=0; this.boostN=0; this.wg=0; this.onG=0;
     this.phase=0;
-    this.voices=[]; for(let i=0;i<48;i++) this.voices.push({on:false,t:0,dur:1,a:0.1,amp:0,bank:0,delay:0,rasp:0});
+    this.voices=[]; for(let i=0;i<48;i++) this.voices.push({on:false,t:0,dur:1,a:0.1,amp:0,bank:0,delay:0,rasp:0,sn:0});
     this.dl=[new Float32Array(16384),new Float32Array(16384)]; this.dw=0;
     this.N=[420,435]; this.loop=[0,0]; this.dcx=[0,0]; this.dcy=[0,0]; this.px=[0,0]; this.exLP=[0,0];
     const B=EngineDSP.bq;
@@ -284,16 +289,18 @@ class EngineDSP {
     for(let i=0;i<nc;i++){
       const h=Math.sin((i+1)*12.9898+nc*78.233)*43758.5453, r=h-Math.floor(h);
       const h2=Math.sin((i+1)*39.346+nc*11.135)*24634.6345, r2=h2-Math.floor(h2);
-      cylVar.push(1+0.16*(r-0.5)); durVar.push(1+0.12*(r2-0.5));
+      cylVar.push(e.cyl?e.cyl[i]:1+0.16*(r-0.5)); durVar.push(1+0.12*(r2-0.5));
     }
     const voice={...EngineDSP.VOICE,...e.voice}, B=EngineDSP.bq;
     this.vRes=voice.res.map(()=>[B(),B()]); this.vLp=[B(),B()]; this.vHp=[B(),B()];
-    this.engine={voice, angles:e.angles.map(a=>((a%720)+720)%720/720), banks:e.banks.slice(), header:e.header.slice(),
-                 pulseDeg:e.pulseDeg, gain:e.gain, stereo:e.stereo, cylVar, durVar};
+    this.engine={voice, prop:e.prop&&e.prop.level?e.prop:null, jet:e.jet||null, angles:e.angles.map(a=>((a%720)+720)%720/720), banks:e.banks.slice(), header:e.header.slice(),
+                 pulseDeg:e.pulseDeg, gain:e.gain, stereo:e.stereo, cylVar, durVar, cylMean:cylVar.reduce((a,v)=>a+v,0)/Math.max(1,nc)};
   }
   fire(c){
-    const T=this.t, E=this.engine, sr=this.sr, rpm=Math.max(60,this.rpm);
-    let amp=Math.pow(this.charge,0.75)*E.cylVar[c];
+    const T=this.t, E=this.engine, vo=E.voice, sr=this.sr, rpm=Math.max(60,this.rpm);
+    // cyl and header differences fade as the engine smooths out with speed
+    const ev=vo.smooth*Math.min(1,Math.max(0,(rpm-1100)/1100)), cv0=ev?E.cylVar[c]+(E.cylMean-E.cylVar[c])*ev:E.cylVar[c];
+    let amp=Math.pow(this.charge,0.75)*cv0;
     const cv=0.05+0.25*Math.max(0,1-this.charge);
     amp*=1+cv*(Math.random()*2-1);
     let pop=false, burned=!(T.fuelCut>0.5);
@@ -309,17 +316,19 @@ class EngineDSP {
     let v=null; const vs=this.voices; for(let i=0;i<vs.length;i++){ if(!vs[i].on){ v=vs[i]; break; } }
     if(!v) return;
     const dur=Math.max(24,E.pulseDeg*E.durVar[c]/(6*rpm)*sr*(pop?0.5:1));
-    v.on=true; v.t=0; v.dur=dur; v.a=Math.min(0.3,Math.max(0.04,(0.0016*sr)/dur));
-    const vo=E.voice;
+    v.on=true; v.t=0; v.dur=dur; v.a=Math.min(0.3,Math.max(vo.attack<1.6?0.005:0.04,(vo.attack*0.001*sr)/dur));
     v.amp=amp*E.gain*Math.pow(Math.max(600,this.rpm)/2500,vo.lev)*(T.fuelCut>0.5&&!pop&&!T.starter?vo.coast:1); v.bank=E.banks[c];
-    v.delay=Math.floor(E.header[c]*0.001*sr+Math.random()*0.00012*sr);
+    v.delay=Math.floor(E.header[c]*(1-ev)*0.001*sr+Math.random()*0.00012*sr);
     v.rasp=pop?1.4:0.7*Math.pow(Math.min(1,(this.rpm/6000)*this.charge),0.7);
+    // crackle needs a real charge to burn: it fades out as the closed throttle starves the cylinders
+    const full=Math.min(1,Math.max(0,(this.charge-0.18)/0.18));
+    v.sn=vo.snap?vo.snap*(0.6+0.4*full)*v.amp*(1-vo.snapVar-vo.snapVar*Math.log(1-Math.random()*(0.9+0.1*full))):0;
     if(pop) this.crack[v.bank]=Math.max(this.crack[v.bank],0.5+0.7*Math.random());
     this.clk=1; this.clkA=0.6+0.4*Math.random();
   }
   render(L,R,n){
     const sr=this.sr, T=this.t, run=EngineDSP.run, set=EngineDSP.set;
-    const kSt=1-Math.exp(-1/(sr*0.03)), ckD=Math.exp(-1/(sr*0.014)), thD=Math.exp(-1/(sr*0.06)), k=1-Math.exp(-1/(sr*0.012)), kOn=1-Math.exp(-1/(sr*0.15)), cDecay=Math.exp(-1/(sr*0.04));
+    const igD=Math.exp(-1/(sr*0.003)), snD=Math.exp(-1/(sr*0.001*this.engine.voice.snapMs)), kSt=1-Math.exp(-1/(sr*0.03)), ckD=Math.exp(-1/(sr*0.014)), thD=Math.exp(-1/(sr*0.06)), k=1-Math.exp(-1/(sr*0.012)), kOn=1-Math.exp(-1/(sr*0.15)), cDecay=Math.exp(-1/(sr*0.04));
     for(let off=0;off<n;off+=64){
       const m=Math.min(64,n-off), E=this.engine, vo=E.voice;
       const turb=T.turbo?1:0, mi=T.muffler|0;
@@ -335,6 +344,17 @@ class EngineDSP {
         if(vo.lp) set(this.vLp[b],0,Math.min(9000,vo.lp*Math.pow(Math.max(500,this.rpm)/750,vo.lpx)),0.7,sr);
         if(vo.hp) set(this.vHp[b],0,vo.hp,0.7,sr);
       }
+      // propeller: tip speed sharpens the blade pulse and makes it louder
+      const pp=E.prop; this.propRpm+=(T.propRpm-this.propRpm)*0.04; // a turboprop's propeller turns on its own shaft
+      const px=pp?Math.min(1.2,(pp.free?this.propRpm:this.rpm)/pp.rpm):0, pr=0.2+0.5*px*px, pAmp=pp?pp.level*px*px*[1,0.5,0.8][T.mic|0]:0;
+      const jt=E.jet, jn=jt?Math.min(1.05,this.rpm/jt.rpm):0;
+      if(jt){ for(let b=0;b<2;b++) set(this.jR[b],0,300+jt.open*jn*jn,0.6,sr); set(this.jL,1,250,1.2,sr); set(this.jH,1,Math.max(300,(jt.hissAt??2)*jt.whineHz*jn),jt.hissQ??0.8,sr);
+        this.lit+=((T.fuelCut>0.5?0:1)-this.lit)*0.004; }
+      const jh=jt&&jt.harm?jt.harm.map((g,k)=>(k+1)*jt.whineHz*jn<sr*0.45?g*Math.exp(-k*jn*jt.fade):0):null,
+        rough=jh?Math.min(1,Math.max(0,(0.42-jn)/0.2)):0; // the starter whine flutters and growls; it cleans up as the rotor speeds up
+      if(jh){ for(let k=0;k<jh.length;k++){ this.jF[k]+=(Math.random()*2-1-this.jF[k])*0.07; jh[k]*=Math.max(0.08,1+rough*4.2*this.jF[k]); }
+        this.jW+=(Math.random()*2-1-this.jW)*0.05; set(this.jB,1,Math.max(200,0.5*jt.whineHz*jn),2.5,sr); }
+      const jq=jt?jt.quiet??0.6:0;
       set(this.inRes,1,120+this.rpm*0.025,2.5,sr);
       set(this.inNz,1,650+this.rpm*0.08,1.1,sr);
       set(this.whoosh,1,1800+2800*this.shaft,0.9,sr);
@@ -372,7 +392,8 @@ class EngineDSP {
           if(v.delay>0){ v.delay--; continue; }
           const x=v.t/v.dur; if(x>=1){ v.on=false; continue; }
           const u=x/v.a, y=u*Math.exp(1-u)*(1-x);
-          const s=v.amp*y, ns=s*v.rasp;
+          let s=v.amp*y; const ns=s*v.rasp;
+          if(v.sn>1e-4){ s+=(Math.random()*2-1)*v.sn; v.sn*=snD; }
           if(v.bank){ p1+=s; n1+=ns; } else { p0+=s; n0+=ns; }
           v.t++;
         }
@@ -392,14 +413,14 @@ class EngineDSP {
           const dlb=this.dl[b], ri=this.dw-this.N[b], i0=Math.floor(ri), fr=ri-i0;
           const r0=dlb[i0&16383], r1=dlb[(i0+1)&16383];
           this.loop[b]+=(r0+(r1-r0)*fr-this.loop[b])*0.42;
-          y=y-0.5*this.loop[b];
+          y=y-vo.echo*this.loop[b];
           dlb[this.dw]=y;
           // flow turbulence: band-limited (~270 Hz–1.7 kHz), envelope-smoothed, added after the pipe so it can’t ring the pipe modes
           this.rEnv[b]+=((b?n1:n0)-this.rEnv[b])*0.02;
           const wn=Math.random()*2-1; this.rLP[b]+=(wn-this.rLP[b])*0.2; this.rHP[b]+=(this.rLP[b]-this.rHP[b])*0.035;
           y+=(this.rLP[b]-this.rHP[b])*this.rEnv[b]*1.6*vo.rasp;
           y=run(this.muf[b],y); y=run(this.muf2[b],y); y=run(this.body[b],y);
-          y=Math.tanh(y*0.45*drv);
+          y=Math.tanh(y*0.45*drv*vo.drive)/Math.sqrt(vo.drive);
           for(let j=0;j<this.vRes.length;j++) y=run(this.vRes[j][b],y);
           if(vo.lp) y=run(this.vLp[b],y);
           if(vo.hp) y-=run(this.vHp[b],y)*vo.hpd;
@@ -456,13 +477,39 @@ class EngineDSP {
             const sn=Math.sin(2*Math.PI*this.flPh), am=0.5+0.5*Math.tanh(5*sn), env=this.bovA*att*Math.exp(-t/0.45);
             tur+=run(this.bovF,Math.random()*2-1)*env*am*1.1+sn*env*0.08; }
           this.bovT+=1/sr; }
+        let prp=0;
+        if(pp){ // blade-passing pulses (a closed-form harmonic series) and air wash that swells with each blade
+          this.prPh+=(pp.free?this.propRpm:rpm*pp.gear)*pp.blades/60/sr; if(this.prPh>1) this.prPh-=1;
+          this.prW+=(nz-this.prW)*0.0004; this.prN+=(nz-this.prN)*0.12;
+          const a=2*Math.PI*this.prPh, tone=(1-pr)*Math.sin(a)*pr/(1-2*pr*Math.cos(a)+pr*pr)*2;
+          prp=(tone*(1+12*this.prW)+this.prN*pp.wash*(0.4+0.6*Math.max(0,Math.cos(a))))*pAmp*T.mixPr;
+        }
+        if(jt){ // jet: exhaust roar, combustion rumble, and compressor whine locked to rotor speed
+          const g=jt.roar*(0.05+0.95*Math.pow(jn,3)), rum=run(this.jL,nz)*jt.rumble*Math.min(1,jn*3)*(jt.harm?this.lit:1);
+          e0=run(this.jR[0],Math.random()*2-1)*g+rum; e1=run(this.jR[1],Math.random()*2-1)*g+rum;
+          this.jPh+=jt.whineHz*jn*(1+rough*0.012*this.jW)/sr; if(this.jPh>1) this.jPh-=1;
+          const a=2*Math.PI*this.jPh, up=Math.min(1,jn*jn*12);
+          let wh=0;
+          if(jh){ this.jRot+=jt.whineHz*jn/16/sr; if(this.jRot>1) this.jRot-=1; // 16 compressor blades per turn
+            for(let k=0;k<jh.length;k++){ this.jS[k]+=(jh[k]-this.jS[k])*0.01; wh+=this.jS[k]*Math.sin((k+1)*a+k*k); }
+            const sh=Math.sin(2*Math.PI*this.jRot); wh*=1+rough*(0.45*sh+0.5*this.nPrev); this.nPrev+=(nz-this.nPrev)*0.03;
+            wh+=run(this.jB,nz)*rough*1.6; }
+          else wh=Math.sin(a)+0.5*Math.sin(2*a+0.6)+0.12*Math.sin(3*a+1.9)+0.1*Math.sin(4*a+0.3);
+          intake=(wh*(1-jq*jn)*jt.whine+run(this.jH,nz)*jt.hiss)*up;
+          mech=0; strt=0;
+          if(jt.igniter){ // spark igniter: sharp ticks while the starter turns
+            this.ignT-=1/sr;
+            if(T.starter&&this.ignT<=0){ this.ign=0.8+0.4*Math.random(); this.ignT=(0.94+0.12*Math.random())/jt.igniter; }
+            strt=run(this.igF,nz)*this.ign*1.6; this.ign*=igD;
+          }
+        }
         // mix
-        const center=intake*mic.int*T.mixIn+mech*mic.mech*T.mixMe+tur*mic.tur*T.mixTu+strt*mic.st*T.mixSt;
+        const center=intake*mic.int*T.mixIn+mech*mic.mech*T.mixMe+tur*mic.tur*T.mixTu+strt*mic.st*T.mixSt+prp;
         const exG=mic.exh*T.mixEx; let l,r;
         if(E.stereo){ l=(e0*0.82+e1*0.3)*exG+center; r=(e1*0.82+e0*0.3)*exG+center; }
         else { const e=(e0+e1)*0.62*exG; l=e+center; r=e+center; }
         if(mic.cab){ l=run(this.cab[0],l)*1.5; r=run(this.cab[1],r)*1.5; }
-        const g=T.vol*this.onG*1.2;
+        const g=T.vol*this.onG*1.2*vo.trim;
         l=Math.tanh(l*g); r=Math.tanh(r*g);
         if(R){ L[off+i]=l; R[off+i]=r; } else L[off+i]=(l+r)*0.5;
       }
@@ -475,6 +522,7 @@ class EngineDSP {
 <script>
 (()=>{
 'use strict';
+// air: listed under Aircraft. prop: propeller load, plus a blade tone when it has a level. jet: a turbojet, no cylinders.
 const ENGINES = {
   i4:    {name:'Inline-4',      sub:'Even 180° firing',       angles:[0,180,360,540], banks:[0,1,0,1], header:[0,0,0,0], stereo:0,
           idle:850, redline:7000, limiter:7200, torque:210, peakRpm:4800, inertia:0.13, pipe:2.1, pulseDeg:230, gain:1.0},
@@ -484,11 +532,6 @@ const ENGINES = {
           idle:720, idleAir:0.027, redline:6800, limiter:7000, torque:250, peakRpm:4200, inertia:0.14, pipe:2.3, pulseDeg:240, gain:1.05,
           turbo:{boost:0.9, size:0.2, ventAt:0.05},
           voice:{lev:0.93, coast:2.44, intakeNoise:0.25, rasp:0.5, hiss:0.25, res:[[203,1.0,9.7],[102,1.08,1.1]], lp:179, lpx:2.17, hp:80, hpd:0.73}},
-  // Direct drive with a two-blade propeller: blades and cylinders both pulse twice per turn, so the firing note is also the blade note.
-  // Checked against https://freesound.org/s/737571/ (172S, 2250 rpm) and https://freesound.org/s/444354/ (152 takeoff), both CC0.
-  c172:  {name:'Cessna 172',    sub:'Flat-4, fixed propeller', angles:[0,180,360,540], banks:[0,1,0,1], header:[0,0,0,0], stereo:0,
-          idle:700, idleAir:0.082, redline:2700, limiter:2900, torque:475, peakRpm:2700, inertia:1.5, pipe:2.3, pulseDeg:240, gain:1.05,
-          prop:{rpm:2700}, voice:{intakeNoise:0.25, hiss:0.25}},
   i6:    {name:'Inline-6',      sub:'Even 120° firing',       angles:[0,120,240,360,480,600], banks:[0,1,0,1,0,1], header:[0,0,0,0,0,0], stereo:0,
           idle:750, redline:7000, limiter:7200, torque:340, peakRpm:4600, inertia:0.18, pipe:2.5, pulseDeg:235, gain:0.95},
   v8x:   {name:'V8 crossplane', sub:'Uneven per bank',        angles:[0,90,180,270,360,450,540,630], banks:[0,1,0,0,1,0,1,1], header:[0,0,0,0,0,0,0,0], stereo:1,
@@ -498,7 +541,36 @@ const ENGINES = {
   v12:   {name:'V12',           sub:'Even 60° firing',        angles:[0,60,120,180,240,300,360,420,480,540,600,660], banks:[0,1,0,1,0,1,0,1,0,1,0,1], header:Array(12).fill(0), stereo:1,
           idle:800, redline:9000, limiter:9200, torque:620, peakRpm:6800, inertia:0.22, pipe:2.2, pulseDeg:220, gain:0.85},
   vtwin: {name:'45° V-twin',    sub:'Fires at 0° and 405°',   angles:[0,405], banks:[0,1], header:[0,0.4], stereo:0,
-          idle:900, redline:5500, limiter:5700, torque:150, peakRpm:3200, inertia:0.10, pipe:1.4, pulseDeg:210, gain:1.45}
+          idle:900, redline:5500, limiter:5700, torque:150, peakRpm:3200, inertia:0.10, pipe:1.4, pulseDeg:210, gain:1.45},
+  // Direct drive with a two-blade propeller: blades and cylinders both pulse twice per turn, so the firing note is also the blade note.
+  // Checked against https://freesound.org/s/737571/ (172S, 2250 rpm) and https://freesound.org/s/444354/ (152 takeoff), both CC0.
+  c172:  {air:1, name:'Cessna 172',    sub:'Flat-4, fixed propeller', angles:[0,180,360,540], banks:[0,1,0,1], header:[0,0,0,0], stereo:0,
+          idle:700, idleAir:0.082, redline:2700, limiter:2900, torque:475, peakRpm:2700, inertia:1.5, pipe:2.3, pulseDeg:240, gain:1.05,
+          prop:{rpm:2700}, voice:{intakeNoise:0.25, hiss:0.25}},
+  // L-19 Bird Dog: fires 3 times per turn against 2 blades. https://freesound.org/s/437757/ (CC0), 1406 rpm
+  o470:  {air:1, name:'Flat-6',  sub:'Cessna L-19, two blades', angles:[0,120,240,360,480,600], banks:[0,1,0,1,0,1], header:[0.0,0.51,0.19,0.7,0.32,0.13], stereo:0,
+          idle:650, idleAir:0.08, redline:2600, limiter:2900, torque:600, peakRpm:2600, inertia:1.9, pipe:2.1, pulseDeg:240, gain:1.1,
+          muffler:2, prop:{rpm:2600, gear:1, blades:2, level:0.8, wash:0.8}, voice:{lev:0.35,intakeNoise:0.11,rasp:0.84,hiss:0.25,res:[[280,2.5,1.5],[300,0.9,-3.0]],lp:2849,lpx:1.0}},
+  // DC-3 / C-47: Pratt & Whitney R-1830, two rows of seven into a collector ring. Uneven cylinders (cyl, header) give the lug:
+  // fitted to a recorded 380 rpm idle, and a low pass whose strongest engine orders are 2.5 and 4.5 per turn, not the even 7
+  r1830: {air:1, name:'Radial 14', sub:'DC-3, geared three-blade', angles:Array.from({length:14},(_,i)=>i*720/14), banks:Array.from({length:14},(_,i)=>i%2), header:[0.0,2.26,3.25,1.67,0.59,5.01,0.55,0.11,5.73,0.1,2.6,0.25,0.0,0.0], cyl:[1.0,0.35,0.81,1.03,0.56,0.96,1.03,1.28,0.9,1.15,0.96,1.62,0.97,1.02], stereo:0,
+          idle:400, idleAir:0.002, redline:2700, limiter:3000, torque:3160, peakRpm:2700, inertia:16, pipe:4.5, pulseDeg:140, gain:0.85,
+          muffler:2, prop:{rpm:2700, gear:0.5625, blades:3, level:1.24, wash:0.2}, voice:{attack:2.2,drive:0.15,trim:0.6,snap:1.16,snapMs:4.14,lev:0.05,echo:0.63,intakeNoise:0.05,rasp:0.2,hiss:0.1,lp:1543,lpx:0.36,res:[[48,2.48,6.82],[113,7.28,11.2],[2040,0.53,-2.65]]}},
+  // Spitfire Merlin: open stub exhausts, one per cylinder, so every firing crackles.
+  // Fitted to a recorded start and run, at about 1410 and 2150 rpm
+  merlin:{air:1, name:'Merlin V12', sub:'Spitfire, geared four-blade', angles:[0,60,120,180,240,300,360,420,480,540,600,660], banks:[0,1,0,1,0,1,0,1,0,1,0,1], header:[1.41,1.17,0.11,0.09,1.88,0.81,0.0,0.46,0.0,0.52,0.0,0.5], cyl:[0.46,1.57,1.41,1.57,0.41,0.92,0.75,1.25,0.41,1.46,0.76,0.94], stereo:1,
+          idle:650, idleAir:0.066, redline:3000, limiter:3300, torque:3500, peakRpm:3000, inertia:16, pipe:0.6, pulseDeg:180, gain:1,
+          muffler:2, prop:{rpm:3000, gear:0.477, blades:4, level:0.4, wash:0.2}, voice:{attack:1.6,drive:0.35,trim:0.75,smooth:0.65,snap:0.55,snapVar:0.15,snapMs:4.34,lev:0.1,echo:0.05,intakeNoise:0.05,rasp:0.24,hiss:0.1,lp:2860,lpx:0.0,res:[[80,1.28,5.61],[750,0.97,2.37],[1200,0.83,4.41]]}},
+  // F-80 Shooting Star turbojet: whine measured at 1112 Hz idling and 3258 Hz at full power. https://freesound.org/s/437895/ (CC0)
+  jet:   {air:1, name:'Turbojet', sub:'F-80 Shooting Star', angles:[], banks:[], header:[], stereo:1,
+          idle:4000, redline:11750, limiter:12000, thrust:20, torque:1, peakRpm:11750, inertia:1, pipe:2.1, pulseDeg:240, gain:1,
+          jet:{rpm:11750,whineHz:3258,open:2000,roar:1.3,rumble:0.51,whine:0.35,hiss:0.4}},
+  // Cessna Caravan, PT6A turboprop: rpm here is the gas generator, whose whine leads the start; the propeller has its own turbine and shaft.
+  // Fitted to a recorded start: whine 1.7 kHz at light-off, 5 kHz idling, propeller at 1070 rpm
+  pt6:   {air:1, name:'Turboprop', sub:'Cessna Caravan, PT6A', angles:[], banks:[], header:[], stereo:1, dial:5000,
+          idle:18750, redline:37500, limiter:39000, thrust:15, torque:1, peakRpm:37500, inertia:1, pipe:2.1, pulseDeg:240, gain:1,
+          prop:{rpm:1900, free:1, gear:1, blades:3, level:1.33, wash:0.3},
+          jet:{rpm:37500,whineHz:9984,open:300,roar:1.14,rumble:0.47,whine:0.4,hiss:1.0,hissAt:0.64,hissQ:0.61,harm:[0.7,4,12,15,10,10],fade:6,quiet:0.0,igniter:4.7}}
 };
 const CAR={mass:1200, r:0.32, final:3.9, gears:[3.5,2.1,1.45,1.1,0.88,0.72], crr:0.013, cda:0.68};
 
@@ -508,17 +580,17 @@ const S={ engineKey:'i4', mode:'free', thrHold:0, pedal:0, key:0, load:0, rpmTar
   mixes:null };
 // default mix, in dB on top of each listening position’s built-in balance (behind, engine bay, cabin)
 const MIX_DEFAULT_DB=[
-  {ex:4.1, ov:4.1, in:2.7, tu:0,   me:-8.2,  st:0},
-  {ex:6.4, ov:7.5, in:0,   tu:3.4, me:-4.7,  st:8.7},
-  {ex:6.9, ov:9.5, in:3,   tu:9.5, me:-13.6, st:0}
+  {ex:4.1, ov:4.1, in:2.7, tu:0,   me:-8.2,  st:0, pr:0},
+  {ex:6.4, ov:7.5, in:0,   tu:3.4, me:-4.7,  st:8.7, pr:0},
+  {ex:6.9, ov:9.5, in:3,   tu:9.5, me:-13.6, st:0, pr:0}
 ];
 const dbToGain=d=>d===null?0:Math.round(Math.pow(10,d/20)*100)/100;
 const defaultMix=i=>Object.fromEntries(Object.entries(MIX_DEFAULT_DB[i]).map(([k,d])=>[k,dbToGain(d)]));
 S.mixes=[0,1,2].map(defaultMix);
 S.mix=S.mixes[0];
 const st={ rpm:0, map:1.0, shaft:0, boost:0, wg:0, running:false, starter:false, crankT:0, fuelCut:false, limiter:false,
-  popWin:0, thrSlow:0, bovId:0, bovAmp:0, bovMode:1, bovCool:0, bovVent:0, thrEff:0, tq:0, absorb:0,
-  speed:0, gear:1, shiftT:0, lock:false, brake:0, stalled:false, trail:[], lastBovT:-9 };
+  popWin:0, surge:0, thrSlow:0, bovId:0, bovAmp:0, bovMode:1, bovCool:0, bovVent:0, thrEff:0, tq:0, absorb:0,
+  prop:0, speed:0, gear:1, shiftT:0, lock:false, brake:0, stalled:false, trail:[], lastBovT:-9 };
 let E=ENGINES[S.engineKey];
 
 // ---------- audio ----------
@@ -549,14 +621,14 @@ async function initAudio(){
   sendEngine();
   if(ctx.state!=='running') await ctx.resume();
 }
-function sendEngine(){ if(audio.send) audio.send({type:'engine',angles:E.angles,banks:E.banks,header:E.header,pulseDeg:E.pulseDeg,gain:E.gain,stereo:E.stereo,voice:E.voice}); }
+function sendEngine(){ if(audio.send) audio.send({type:'engine',angles:E.angles,banks:E.banks,header:E.header,pulseDeg:E.pulseDeg,gain:E.gain,stereo:E.stereo,cyl:E.cyl,voice:E.voice,prop:E.prop,jet:E.jet}); }
 function sendParams(){
   if(!audio.send) return;
   audio.send({ rpm:st.rpm, charge:st.map, throttle:st.thrEff, fuelCut:(st.running&&!st.fuelCut)?0:1, limiter:st.limiter?1:0,
     popWin:st.popWin, pops:S.pops?1:0, turbo:S.turbo?1:0, shaft:st.shaft, boostN:st.boost/1.5, wg:st.wg,
     bovId:st.bovId, bovAmp:st.bovAmp, bovMode:st.bovMode, mic:S.mic, vol:S.vol, pipe:S.pipe, muffler:S.muffler,
     on:(st.rpm>25||st.starter)?1:0, starter:st.starter?1:0,
-    mixEx:S.mix.ex, mixOv:S.mix.ov, mixIn:S.mix.in, mixTu:S.mix.tu, mixMe:S.mix.me, mixSt:S.mix.st });
+    mixEx:S.mix.ex, mixOv:S.mix.ov, mixIn:S.mix.in, mixTu:S.mix.tu, mixMe:S.mix.me, mixSt:S.mix.st, mixPr:S.mix.pr, propRpm:st.prop });
 }
 
 // ---------- physics ----------
@@ -566,9 +638,31 @@ function mapRatio(area,rpm){ return clamp(area/Math.sqrt(area*area+(6.5e-5*rpm)*
 function torqueCurve(rpm){ const d=(rpm-E.peakRpm)/E.redline; return E.torque*clamp(1-1.3*d*d,0.35,1); }
 // fixed-pitch propeller: torque grows with rpm squared and balances full throttle at prop.rpm
 function propLoad(rpm){ if(!E.prop) return 0; const full=E.torque*(1-0.12*E.prop.rpm/E.redline); return full*(rpm/E.prop.rpm)**2; }
-function scaleMax(){ return Math.ceil((E.limiter+600)/1000)*1000; }
+function scaleMax(){ const u=E.dial||1000; return Math.ceil((E.limiter+600)/u)*u; }
 
+// turbojet: the rotor chases the throttle, sluggishly at low speed
+// turboprop: slow crank, light-off with an overshoot, then idle; the propeller spins up on its own turbine
+function stepTurboprop(dt){
+  const thr=Math.max(S.thrHold,S.pedal,S.key), n=st.rpm/E.redline, idle=E.idle/E.redline;
+  if(st.starter){ if(n>0.165) st.running=true; if(n>idle*0.8) st.starter=false; }
+  st.surge=st.starter?1:Math.max(0,st.surge-(n>idle*1.15||!st.running?dt/1.5:0));
+  const tgt=st.running?(S.mode==='dyno'?S.rpmTarget/E.redline:idle+(1-idle)*thr+0.12*st.surge*(1-thr)):st.starter?0.185:0;
+  st.rpm=Math.max(0,st.rpm+clamp((tgt-n)/(tgt<n?2.5:st.running?1.2:2.6),-0.12,st.running?0.03+0.12*n:0.075)*E.redline*dt);
+  const pT=st.running&&n>0.4?E.prop.rpm*clamp(0.5+1.6*(n-idle),0.5,1):0; // a governor holds the propeller at full rpm
+  st.prop+=(pT-st.prop)*Math.min(1,dt/(pT?2.5:4));
+  st.thrEff=thr; st.map=1; st.boost=st.shaft=st.wg=st.popWin=st.absorb=0; st.fuelCut=st.limiter=false;
+  st.tq=E.thrust*(st.prop/E.prop.rpm)**2*clamp((n-0.4)/0.6,0.05,1);
+}
+function stepJet(dt){
+  const thr=Math.max(S.thrHold,S.pedal,S.key), n=st.rpm/E.redline, idle=E.idle/E.redline;
+  if(st.starter){ if(n>0.12) st.running=true; if(n>idle*0.9) st.starter=false; }
+  const tgt=st.running?(S.mode==='dyno'?S.rpmTarget/E.redline:idle+(1-idle)*thr):st.starter?0.2:0;
+  st.rpm=Math.max(0,st.rpm+clamp((tgt-n)/(tgt<n?1.6:2.4-1.6*n),-0.3,0.05+0.3*n)*E.redline*dt);
+  st.thrEff=thr; st.map=1; st.boost=st.shaft=st.wg=st.popWin=st.absorb=0; st.fuelCut=st.limiter=false;
+  st.tq=E.thrust*n**3;
+}
 function step(dt){
+  if(E.jet) return E.prop?stepTurboprop(dt):stepJet(dt);
   const driverThr=Math.max(S.thrHold,S.pedal,S.key);
   let thr=driverThr;
   if(S.mode==='drive'&&st.shiftT>0) thr=0;
@@ -657,22 +751,31 @@ function step(dt){
 // ---------- UI wiring ----------
 const $=id=>document.getElementById(id);
 const engineSeg=$('engineSeg');
-for(const [k,e] of Object.entries(ENGINES)){
+for(const [title,air] of [['Cars and bikes',false],['Aircraft',true]]){
+  engineSeg.insertAdjacentHTML('beforeend',`<h3 class="mixh">${title}</h3><div class="seg engines" role="radiogroup" aria-label="${title}"></div>`);
+  const seg=engineSeg.lastElementChild;
+  for(const [k,e] of Object.entries(ENGINES)) if(!!e.air===air){
   const id='eng-'+k;
-  engineSeg.insertAdjacentHTML('beforeend',`<input type="radio" name="eng" id="${id}" value="${k}" ${k===S.engineKey?'checked':''}><label for="${id}">${e.name}<small>${e.sub}</small></label>`);
+  seg.insertAdjacentHTML('beforeend',`<input type="radio" name="eng" id="${id}" value="${k}" ${k===S.engineKey?'checked':''}><label for="${id}">${e.name}<small>${e.sub}</small></label>`);
+  }
 }
 engineSeg.addEventListener('change',e=>{ if(e.target.name!=='eng') return; setEngine(e.target.value); });
 function setEngine(k){
-  S.engineKey=k; E=ENGINES[k];
+  const prev=E; S.engineKey=k; E=ENGINES[k];
   CAR.mass=clamp(E.torque*3.2+350,600,1750);
   S.pipe=E.pipe; $('pipe').value=Math.round(E.pipe*100); $('pipeO').textContent=E.pipe.toFixed(1)+' m';
   const rt=$('rpmT'); rt.min=E.idle; rt.max=E.limiter-100; S.rpmTarget=clamp(S.rpmTarget,E.idle,E.limiter-100); rt.value=S.rpmTarget; $('rpmTO').textContent=S.rpmTarget;
-  const tb=E.turbo; S.turbo=!!tb; $('turbo').checked=S.turbo;
+  // your turbo and muffler choices carry over between engines, unless either engine comes with its own
+  const tb=E.turbo; if(tb||prev.turbo||E.air){ S.turbo=!!tb; $('turbo').checked=S.turbo; }
   if(tb) for(const [id,v] of [['boost',tb.boost],['tsize',tb.size]]){ $(id).value=Math.round(v*100); $(id).dispatchEvent(new Event('input')); }
-  // a propeller engine has no gearbox to drive through
-  $('m-drive').disabled=!!E.prop; $('m-driveL').hidden=!!E.prop;
-  if(E.prop&&S.mode==='drive'){ $('m-free').checked=true; setMode('free'); }
-  updateModeNote();
+  // aircraft have no gearbox to drive through; a jet has no turbo, muffler or cylinders to show
+  $('m-drive').disabled=!!E.air; $('m-driveL').hidden=!!E.air;
+  for(const id of ['turboSet','exhaustSet','mapPlot']) $(id).hidden=!!E.jet;
+  $('scopePlot').style.gridColumn=E.jet?'1 / -1':'';
+  if('muffler' in E||'muffler' in prev){ S.muffler=E.muffler??1; $('mf'+S.muffler).checked=true; }
+  syncMix(); resize();
+  if(E.air&&S.mode==='drive'){ $('m-free').checked=true; setMode('free'); }
+  setMode(S.mode);
   if(st.rpm>E.limiter) st.rpm=E.limiter-200;
   st.trail=[]; sendEngine();
 }
@@ -681,14 +784,14 @@ const MODE_NOTES={
   dyno:'The dyno holds rpm wherever you set it. Sweep throttle at a fixed rpm to hear what air charge alone does.',
   drive:'A car sized to the engine, with six gears and an automatic clutch. Shift with E and Q, brake with S. Lifting to shift dumps boost.'
 };
-function updateModeNote(){ $('modeNote').textContent=E.prop&&S.mode==='free'?'The propeller loads the engine, so full throttle settles near '+E.prop.rpm+' rpm. The brake adds more load.':MODE_NOTES[S.mode]; }
+function updateModeNote(){ $('modeNote').textContent=E.jet?(S.mode==='dyno'?'Holds the rotor speed wherever you set it.':(E.prop?'The starter spins the gas generator, the igniters tick, then it lights and settles. Add throttle to bring the propeller up to speed.':'The rotor takes a few seconds to follow the throttle, and is slowest from idle.')):E.prop&&S.mode==='free'?'The propeller loads the engine, so full throttle settles near '+E.prop.rpm+' rpm. The brake adds more load.':MODE_NOTES[S.mode]; }
 function setMode(m){
-  S.mode=m;
-  $('rpmRow').hidden=m!=='dyno'; $('gearRow').hidden=m!=='drive'; $('loadRow').hidden=m==='dyno';
+  const was=S.mode; S.mode=m;
+  $('rpmRow').hidden=m!=='dyno'; $('gearRow').hidden=m!=='drive'; $('loadRow').hidden=m==='dyno'||!!E.jet;
   $('loadLab').textContent=m==='drive'?'Hill grade':'Dyno brake';
   updateLoadOut();
   updateModeNote();
-  if(m==='drive'){ st.speed=0; st.gear=1; st.lock=false; st.shiftT=0; }
+  if(m==='drive'&&was!=='drive'){ st.speed=0; st.gear=1; st.lock=false; st.shiftT=0; }
   updateHint();
 }
 document.querySelectorAll('input[name=mode]').forEach(r=>r.addEventListener('change',()=>setMode(r.value)));
@@ -701,7 +804,9 @@ bindRange('boost',v=>{ S.maxBoost=v/100; $('boostO').textContent=(v/100).toFixed
 bindRange('tsize',v=>{ S.tsize=v/100; $('tsizeO').textContent=v<34?'Small':v<67?'Mid':'Large'; });
 bindRange('pipe',v=>{ S.pipe=v/100; $('pipeO').textContent=(v/100).toFixed(1)+' m'; });
 bindRange('vol',v=>{ S.vol=v/100; $('volO').textContent=v+'%'; });
-const MIX=[['ex','Exhaust','exhaust'],['ov','Coast','coast'],['in','Intake','intake'],['tu','Turbo','turbo'],['me','Engine body','engineBody'],['st','Starter','starter']];
+const MIX=[['ex','Exhaust','exhaust'],['ov','Coast','coast'],['in','Intake','intake'],['tu','Turbo','turbo'],['me','Engine body','engineBody'],['st','Starter','starter'],['pr','Propeller','propeller']];
+const JET_MIX={ex:'Jet roar',in:'Compressor'}, JET_NAMES={...JET_MIX,st:'Igniter'};
+const mixUsed=k=>E.jet?k in JET_MIX||(k==='pr'&&!!E.prop)||(k==='st'&&!!E.jet.igniter):k!=='pr'||!!E.prop?.level;
 const POS=[['behind','behind'],['engineBay','engine bay'],['cabin','in the cabin']];
 const toDb=v=>v<=0?null:Math.round(20*Math.log10(v)*10)/10;
 const dbTxt=v=>{ const d=toDb(v); return d===null?'off':Math.abs(d)<0.05?'0 dB':(d>0?'+':'−')+Math.abs(d).toFixed(1)+' dB'; };
@@ -713,12 +818,12 @@ function mixText(){
 const mixJson=$('mixJson'), mxMsg=$('mxMsg');
 function showMixText(){ if(document.activeElement!==mixJson) mixJson.value=mixText(); }
 function syncMix(){
-  for(const [k] of MIX){ $('mx-'+k).value=Math.round(S.mix[k]*100); $('mx-'+k+'O').textContent=dbTxt(S.mix[k]); }
+  for(const [k,lab] of MIX){ $('mxr-'+k).hidden=!mixUsed(k); $('mxl-'+k).textContent=E.jet&&JET_NAMES[k]||lab; $('mx-'+k).value=Math.round(S.mix[k]*100); $('mx-'+k+'O').textContent=dbTxt(S.mix[k]); }
   $('mixTitle').textContent='Mixer: '+POS[S.mic][1];
   showMixText();
 }
 for(const [k,lab] of MIX){
-  $('mixer').insertAdjacentHTML('beforeend',`<div class="row"><label for="mx-${k}">${lab}</label><input type="range" id="mx-${k}" min="0" max="400" step="1" value="100"><output id="mx-${k}O">0 dB</output></div>`);
+  $('mixer').insertAdjacentHTML('beforeend',`<div class="row" id="mxr-${k}"><label for="mx-${k}" id="mxl-${k}">${lab}</label><input type="range" id="mx-${k}" min="0" max="400" step="1" value="100"><output id="mx-${k}O">0 dB</output></div>`);
   $('mx-'+k).addEventListener('input',e=>{ S.mix[k]=+e.target.value/100; $('mx-'+k+'O').textContent=dbTxt(S.mix[k]); showMixText(); });
 }
 $('mxReset').addEventListener('click',()=>{ Object.assign(S.mix,defaultMix(S.mic)); syncMix(); });
@@ -831,8 +936,9 @@ function drawGauges(){
   c.fillStyle=C.face2; c.beginPath(); c.arc(cx,cy,R,0,Math.PI*2); c.fill();
   c.lineCap='butt';
   c.strokeStyle=C.red; c.lineWidth=R*0.07; c.beginPath(); c.arc(cx,cy,R*0.88,ang(E.redline),ang(maxS)); c.stroke();
-  for(let r=0;r<=maxS;r+=250){
-    const major=r%1000===0, half=r%500===0, a=ang(r), r0=R*0.92, r1=R*(major?0.76:half?0.82:0.86);
+  const u=E.dial||1000;
+  for(let r=0;r<=maxS;r+=u/4){
+    const major=r%u===0, half=r%(u/2)===0, a=ang(r), r0=R*0.92, r1=R*(major?0.76:half?0.82:0.86);
     c.strokeStyle=r>=E.redline?C.red:C.ink; c.lineWidth=major?R*0.022:R*0.01;
     c.beginPath(); c.moveTo(cx+Math.cos(a)*r0,cy+Math.sin(a)*r0); c.lineTo(cx+Math.cos(a)*r1,cy+Math.sin(a)*r1); c.stroke();
     if(major){ c.fillStyle=r>=E.redline?C.red:C.ink; c.font=`600 ${R*0.15}px ${FONT}`; c.textAlign='center'; c.textBaseline='middle';
@@ -843,7 +949,7 @@ function drawGauges(){
   // lamps
   const lamps=[['Fuel cut',st.fuelCut&&st.running,C.accent],['Limiter',st.limiter,C.red],[S.bov?'Blow-off':'Flutter',performance.now()-st.lastBovT<700,C.needle]];
   c.font=`600 ${R*0.075}px ${FONT}`;
-  lamps.forEach(([t,on,col],i)=>{ c.fillStyle=on?col:'rgba(140,150,160,.28)'; c.fillText(t,cx+(i-1)*R*0.33,cy+R*0.72); });
+  if(!E.jet) lamps.forEach(([t,on,col],i)=>{ c.fillStyle=on?col:'rgba(140,150,160,.28)'; c.fillText(t,cx+(i-1)*R*0.33,cy+R*0.72); });
   // needle
   const a=ang(st.rpm);
   c.strokeStyle=C.needle; c.lineCap='round'; c.lineWidth=R*0.03;
@@ -853,14 +959,18 @@ function drawGauges(){
   // readouts
   let x0,y0,w,h;
   if(wide){ x0=cx+R+R*0.18; y0=H*0.06; w=W-x0-4; h=H*0.88; } else { x0=8; y0=cy+R+14; w=W-16; h=H-y0-6; }
-  const rows=[
+  const rows=E.jet?[
+    ['Throttle',st.thrEff,Math.round(st.thrEff*100)+'%',0,1],
+    [E.prop?'Gas generator':'Rotor speed',st.rpm/E.redline,Math.round(st.rpm/E.redline*100)+'%',0,1],
+    [E.prop?'Propeller':'Thrust',E.prop?st.prop/E.prop.rpm:st.tq/E.thrust,E.prop?Math.round(st.prop/10)*10+' rpm':st.tq.toFixed(1)+' kN',0,1]
+  ]:[
     ['Throttle',st.thrEff,Math.round(st.thrEff*100)+'%',0,1],
     ['Air charge',st.map/(1+1.6),st.map.toFixed(2)+' bar',0,1],
     [st.boost>0.02||S.turbo?'Boost':'Vacuum',st.map-1,(st.map-1>=0?'+':'')+(st.map-1).toFixed(2)+' bar',-1,1.6],
     ['Turbo speed',S.turbo?st.shaft:0,S.turbo?Math.round(st.shaft*100)+'%':'off',0,1],
     ['Engine torque',Math.max(0,st.tq)/(E.torque*2.4),Math.round(st.tq)+' N·m',0,1]
   ];
-  const big=S.mode==='drive'?`Gear ${st.gear}  ·  ${Math.round(st.speed*3.6)} km/h`:S.mode==='dyno'?`Absorbing ${Math.round(st.absorb)} N·m`:`Brake ${Math.round(st.absorb)} N·m`;
+  const big=E.jet?`Thrust ${st.tq.toFixed(1)} kN`:S.mode==='drive'?`Gear ${st.gear}  ·  ${Math.round(st.speed*3.6)} km/h`:S.mode==='dyno'?`Absorbing ${Math.round(st.absorb)} N·m`:`Brake ${Math.round(st.absorb)} N·m`;
   const rh=h/(rows.length+1.4), fsMin=wide?0:12;
   c.textBaseline='alphabetic';
   c.fillStyle=C.ink; c.textAlign='left'; c.font=`600 ${Math.min(rh*0.75,30)}px ${FONT}`; c.fillText(big,x0,y0+rh*0.85);
@@ -936,7 +1046,7 @@ function frame(now){
   if(statusEl.textContent!==s) statusEl.textContent=s;
   const on=st.running||st.starter;
   if(startBtn.getAttribute('aria-pressed')!==String(on)){ startBtn.setAttribute('aria-pressed',String(on)); startBtn.innerHTML=on?'Stop<br>engine':'Start<br>engine'; }
-  drawGauges(); drawMap(); drawScope();
+  drawGauges(); if(!E.jet) drawMap(); drawScope();
   requestAnimationFrame(frame);
 }
 setMode('free'); setEngine('i4');
